@@ -75,6 +75,24 @@ export function encryptField(plaintext: string | null | undefined): string {
   return `${FIELD_PREFIX}${iv.toString('base64url')}:${tag.toString('base64url')}:${encrypted.toString('base64url')}`;
 }
 
+function decodeBase64UrlStrict(raw: string, allowEmpty = false): Buffer {
+  if (typeof raw !== 'string') {
+    throw new Error('CORRUPT_BASE64URL_TOKEN');
+  }
+  if (raw.length === 0) {
+    if (allowEmpty) return Buffer.alloc(0);
+    throw new Error('EMPTY_BASE64URL_TOKEN');
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(raw)) {
+    throw new Error('CORRUPT_BASE64URL_TOKEN');
+  }
+  const decoded = Buffer.from(raw, 'base64url');
+  if (decoded.toString('base64url') !== raw) {
+    throw new Error('CORRUPT_BASE64URL_PADDING');
+  }
+  return decoded;
+}
+
 export function decryptField(value: string | null | undefined): string {
   if (value == null) return '';
   const str = String(value);
@@ -87,9 +105,12 @@ export function decryptField(value: string | null | undefined): string {
     throw new Error('CORRUPT_ENCRYPTED_FIELD');
   }
   const [ivB64, tagB64, cipherB64] = parts;
-  const iv = Buffer.from(ivB64, 'base64url');
-  const tag = Buffer.from(tagB64, 'base64url');
-  const ciphertext = Buffer.from(cipherB64, 'base64url');
+  const iv = decodeBase64UrlStrict(ivB64);
+  const tag = decodeBase64UrlStrict(tagB64);
+  const ciphertext = decodeBase64UrlStrict(cipherB64, true);
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('CORRUPT_ENCRYPTED_FIELD');
+  }
   const key = deriveSubkey('vybe-db-field-v1');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
@@ -169,9 +190,12 @@ export function decryptBackupEnvelope(
   const backupSecret =
     passphraseOverride?.trim() || process.env.VYBE_BACKUP_KEY?.trim() || undefined;
   const key = deriveSubkey('vybe-backup-v1', backupSecret);
-  const iv = Buffer.from(envelope.iv, 'base64url');
-  const tag = Buffer.from(envelope.tag, 'base64url');
-  const ciphertext = Buffer.from(envelope.ciphertext, 'base64url');
+  const iv = decodeBase64UrlStrict(envelope.iv);
+  const tag = decodeBase64UrlStrict(envelope.tag);
+  const ciphertext = decodeBase64UrlStrict(envelope.ciphertext, true);
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('CORRUPT_BACKUP_ENVELOPE');
+  }
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);

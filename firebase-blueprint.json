@@ -34,10 +34,11 @@
         "country": { "type": "string", "maxLength": 80 },
         "allowMessagesFrom": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
         "profileVisibility": { "type": "string", "enum": ["public", "followers"] },
+        "acceptedTermsVersion": { "type": "string", "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "allowMessagesFrom", "profileVisibility", "createdAt"]
+      "required": ["uid", "allowMessagesFrom", "profileVisibility", "acceptedTermsVersion", "createdAt"]
     },
     "VideoPost": {
       "title": "VideoPost",
@@ -139,7 +140,7 @@
         "usdValue": { "type": "number" },
         "creatorShareKes": { "type": "number" },
         "platformShareKes": { "type": "number" },
-        "contextType": { "type": "string", "enum": ["video", "live", "profile"] },
+        "contextType": { "type": "string", "enum": ["video", "live", "profile", "chat"] },
         "contextId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -196,9 +197,9 @@
         "conversationId": { "type": "string", "maxLength": 128 },
         "threadId": { "type": "string", "maxLength": 128 },
         "senderUid": { "type": "string", "maxLength": 128 },
-        "senderHandle": { "type": "string", "maxLength": 40 },
+        "senderHandle": { "type": "string", "maxLength": 60 },
         "recipientUid": { "type": "string", "maxLength": 128 },
-        "recipientHandle": { "type": "string", "maxLength": 40 },
+        "recipientHandle": { "type": "string", "maxLength": 60 },
         "text": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "messageType": { "type": "string", "enum": ["text", "voice", "image", "video", "file"] },
         "deliveryStatus": { "type": "string", "enum": ["sent", "delivered", "read"] },

@@ -691,6 +691,7 @@ export async function addCommentIfRemoteVideo(
 export async function persistGiftEventAndWallet(params: {
   senderUid: string;
   senderHandle: string;
+  recipientUid?: string;
   recipientHandle: string;
   gift: GiftTier;
   quantity?: number;
@@ -702,6 +703,7 @@ export async function persistGiftEventAndWallet(params: {
   const {
     senderUid,
     senderHandle,
+    recipientUid,
     recipientHandle,
     gift,
     quantity = 1,
@@ -725,6 +727,14 @@ export async function persistGiftEventAndWallet(params: {
       : roundCurrency4(grossKes * (config.creatorSharePercent / 100));
   const platformShareKes =
     fundingSource === 'bonus' ? 0 : roundCurrency4(grossKes - creatorShareKes);
+
+  let resolvedRecipientUid = isLikelyFirebaseUid(recipientUid) ? recipientUid!.trim() : undefined;
+  if (!resolvedRecipientUid) {
+    const resolvedUser = await resolveUserInFirestore({ handle: recipientHandle }).catch(() => null);
+    if (resolvedUser?.uid && isLikelyFirebaseUid(resolvedUser.uid)) {
+      resolvedRecipientUid = resolvedUser.uid;
+    }
+  }
 
   try {
     const walletRef = doc(db, 'wallets', senderUid);
@@ -784,6 +794,7 @@ export async function persistGiftEventAndWallet(params: {
       tx.set(doc(db, 'giftEvents', giftEventId), {
         senderUid,
         senderHandle: senderHandle.slice(0, 40),
+        ...(resolvedRecipientUid ? { recipientUid: resolvedRecipientUid.slice(0, 128) } : {}),
         recipientHandle: recipientHandle.slice(0, 40),
         giftId: gift.id.slice(0, 60),
         giftName: gift.name.slice(0, 80),
@@ -1314,7 +1325,7 @@ export function subscribeToUserMessagesInFirestore(
   uid: string,
   onMessages: (messages: FirestoreDirectMessageRecord[]) => void
 ): () => void {
-  if (!isLikelyFirebaseUid(uid)) {
+  if (!isLikelyFirebaseUid(uid) || auth.currentUser?.uid !== uid) {
     return () => {};
   }
 
@@ -1548,27 +1559,29 @@ export async function loadUserAccountCollections(
       };
     }
     const txQuery = isAdmin
-      ? query(collection(db, 'transactions'))
-      : query(collection(db, 'transactions'), where('uid', '==', uid));
+      ? query(collection(db, 'transactions'), limit(200))
+      : query(collection(db, 'transactions'), where('uid', '==', uid), limit(200));
     const wdQuery = isAdmin
-      ? query(collection(db, 'withdrawals'))
-      : query(collection(db, 'withdrawals'), where('uid', '==', uid));
+      ? query(collection(db, 'withdrawals'), limit(100))
+      : query(collection(db, 'withdrawals'), where('uid', '==', uid), limit(100));
     const repQuery = isAdmin
-      ? query(collection(db, 'reports'))
-      : query(collection(db, 'reports'), where('reporterUid', '==', uid));
+      ? query(collection(db, 'reports'), limit(100))
+      : query(collection(db, 'reports'), where('reporterUid', '==', uid), limit(100));
     const tktQuery = isAdmin
-      ? query(collection(db, 'supportTickets'))
-      : query(collection(db, 'supportTickets'), where('uid', '==', uid));
+      ? query(collection(db, 'supportTickets'), limit(100))
+      : query(collection(db, 'supportTickets'), where('uid', '==', uid), limit(100));
     const vidQuery = query(
       collection(db, 'videos'),
-      where('status', '==', 'published')
+      where('status', '==', 'published'),
+      limit(100)
     );
     const commQuery = isAdmin
-      ? query(collection(db, 'communities'))
-      : query(collection(db, 'communities'), where('visibility', '==', 'public'));
+      ? query(collection(db, 'communities'), limit(100))
+      : query(collection(db, 'communities'), where('visibility', '==', 'public'), limit(100));
     const matchQuery = query(
       collection(db, 'matches'),
-      where('fromUid', '==', uid)
+      where('fromUid', '==', uid),
+      limit(100)
     );
 
     const [txSnap, wdSnap, repSnap, tktSnap, vidSnap, commSnap, matchSnap] = await Promise.all([
@@ -2049,18 +2062,22 @@ export async function adminUpdateWithdrawalStatusInFirestore(
 }
 
 export async function loadReceivedGiftsForUser(
-  recipientHandle: string
+  recipientUid: string,
+  recipientHandle?: string
 ): Promise<ReceivedGiftRecord[]> {
+  if (!isLikelyFirebaseUid(recipientUid) || auth.currentUser?.uid !== recipientUid) {
+    return [];
+  }
   try {
     const snap = await getDocs(
-      query(collection(db, 'giftEvents'), where('recipientHandle', '==', recipientHandle))
+      query(collection(db, 'giftEvents'), where('recipientUid', '==', recipientUid), limit(100))
     );
     return snap.docs.map((d) => {
       const g = d.data();
       return {
         id: d.id,
         senderHandle: String(g.senderHandle ?? '@viewer'),
-        recipientHandle: String(g.recipientHandle ?? recipientHandle),
+        recipientHandle: String(g.recipientHandle ?? recipientHandle ?? ''),
         giftId: String(g.giftId ?? ''),
         giftName: String(g.giftName ?? 'Gift'),
         emoji: '🎁',

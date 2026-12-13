@@ -6407,13 +6407,25 @@ async function startServer() {
   const liveRooms = new Map<string, Set<WebSocket>>();
   const peerSockets = new Map<string, WebSocket>();
   const roomHostPeer = new Map<string, string>();
+  const roomHostUid = new Map<string, string>();
   const roomMutedHandles = new Map<string, Set<string>>();
   const roomKickedHandles = new Map<string, Set<string>>();
   const wsMessageRate = new Map<WebSocket, number[]>();
   const wsChatMeta = new Map<
     WebSocket,
-    { uid?: string; handle?: string; threads: Set<string> }
+    { uid?: string; handle?: string; isAdmin?: boolean; threads: Set<string> }
   >();
+
+  function isAuthorizedRoomHost(ws: WebSocket, peerId: string, roomId: string): boolean {
+    const callerMeta = wsChatMeta.get(ws);
+    if (!callerMeta?.uid) return false;
+    if (callerMeta.isAdmin) return true;
+    const hostPeerId = roomHostPeer.get(roomId);
+    const hostUid = roomHostUid.get(roomId);
+    if (hostPeerId && hostPeerId === peerId) return true;
+    if (hostUid && hostUid === callerMeta.uid) return true;
+    return false;
+  }
 
   dispatchDirectMessageWs = (record: ServerDirectMessageRecord) => {
     const senderNorm = record.senderHandle.trim().toLowerCase();
@@ -6525,8 +6537,9 @@ async function startServer() {
         if (msg.type === 'chat:register' && msg.payload) {
           const meta = wsChatMeta.get(ws) ?? { threads: new Set<string>() };
           if (Array.isArray(msg.payload.threadIds)) {
+            meta.threads.clear();
             for (const tid of msg.payload.threadIds.slice(0, 100)) {
-              if (typeof tid === 'string' && tid.trim()) {
+              if (typeof tid === 'string' && tid.trim().startsWith('grp-')) {
                 meta.threads.add(tid.trim().slice(0, 80));
               }
             }
@@ -6539,6 +6552,7 @@ async function startServer() {
                 const cur = wsChatMeta.get(ws);
                 if (cur) {
                   cur.uid = decoded.uid;
+                  cur.isAdmin = isVerifiedAdmin(decoded);
                   const acct = getUserAccountByUid(decoded.uid);
                   const authHandle = acct?.handle?.trim().toLowerCase()
                     || (decoded.email ? `@${decoded.email.split('@')[0].toLowerCase()}` : undefined);
@@ -6554,6 +6568,7 @@ async function startServer() {
                 if (cur) {
                   cur.uid = undefined;
                   cur.handle = undefined;
+                  cur.isAdmin = false;
                 }
               });
           }
@@ -6632,8 +6647,11 @@ async function startServer() {
           });
         };
 
-        // Start a synchronized Live Game round
+        // Start a synchronized Live Game round (Host / Admin only)
         if (msg.type === 'game:start' && msg.payload) {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
+            return;
+          }
           const requestedType = String(msg.payload.gameType || 'tap') as GameType;
           const meta = GAME_META[requestedType] ?? GAME_META.tap;
           const prev = gameRooms.get(targetRoom);
@@ -6680,6 +6698,9 @@ async function startServer() {
         }
 
         if (msg.type === 'game:end') {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
+            return;
+          }
           const room = gameRooms.get(targetRoom);
           if (room) finalizeGameRoom(room);
           return;
@@ -6911,8 +6932,11 @@ async function startServer() {
           }
         }
 
-        // Creator Live Polls (Start, Vote, End)
+        // Creator Live Polls (Host / Admin start & end, Viewer vote)
         if (msg.type === 'poll:start' && msg.payload) {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
+            return;
+          }
           const question = String(msg.payload.question || '').trim().slice(0, 120);
           const rawOptions = Array.isArray(msg.payload.options)
             ? msg.payload.options.map((o) => String(o).trim().slice(0, 60)).filter(Boolean)
@@ -6959,6 +6983,9 @@ async function startServer() {
         }
 
         if (msg.type === 'poll:end') {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
+            return;
+          }
           const poll = pollRooms.get(targetRoom);
           if (!poll) return;
           poll.active = false;
@@ -6972,7 +6999,24 @@ async function startServer() {
 
         // WebRTC Live Video/Audio Signaling Events
         if (msg.type === 'rtc:host-ready') {
+          const callerMeta = wsChatMeta.get(ws);
+          if (!callerMeta?.uid) {
+            return;
+          }
+          const existingHostPeer = roomHostPeer.get(targetRoom);
+          const existingHostUid = roomHostUid.get(targetRoom);
+          if (
+            existingHostPeer &&
+            existingHostPeer !== peerId &&
+            peerSockets.get(existingHostPeer)?.readyState === WebSocket.OPEN &&
+            existingHostUid &&
+            existingHostUid !== callerMeta.uid &&
+            !callerMeta.isAdmin
+          ) {
+            return;
+          }
           roomHostPeer.set(targetRoom, peerId);
+          roomHostUid.set(targetRoom, callerMeta.uid);
           broadcastToRoom(targetRoom, {
             type: 'rtc:host-ready',
             roomId: targetRoom,
@@ -7008,11 +7052,9 @@ async function startServer() {
           return;
         }
 
-        // Host Moderation (Mute / Unmute / Kick Viewer)
+        // Host Moderation (Mute / Unmute / Kick Viewer - Host or Admin only)
         if (msg.type === 'live:moderate' && msg.payload) {
-          const hostPeerId = roomHostPeer.get(targetRoom);
-          const callerMeta = wsChatMeta.get(ws);
-          if (hostPeerId && hostPeerId !== peerId && !callerMeta?.uid) {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
             return;
           }
           const action = String(msg.payload.action || '');
@@ -7049,13 +7091,13 @@ async function startServer() {
         }
 
         if (msg.type === 'live:end') {
-          const hostPeerId = roomHostPeer.get(targetRoom);
-          if (hostPeerId && hostPeerId !== peerId) {
+          if (!isAuthorizedRoomHost(ws, peerId, targetRoom)) {
             return;
           }
-          if (hostPeerId === peerId) {
+          if (roomHostPeer.get(targetRoom) === peerId) {
             roomHostPeer.delete(targetRoom);
           }
+          roomHostUid.delete(targetRoom);
           const activeRoom = gameRooms.get(targetRoom);
           if (activeRoom?.active) {
             activeRoom.active = false;
@@ -7137,9 +7179,14 @@ async function startServer() {
               return;
             }
             const payload = msg.payload ?? {};
+            if (payload.senderUid && String(payload.senderUid) !== callerMeta.uid) {
+              return;
+            }
             const threadId = targetRoom;
             const resolvedSenderHandle =
               callerMeta.handle || String(payload.senderHandle || payload.sender || '@member').trim().slice(0, 60);
+            const recipientUid =
+              typeof payload.recipientUid === 'string' ? payload.recipientUid.trim() : '';
             const recipientHandle = String(payload.recipientHandle || '').trim().slice(0, 60);
             const senderNorm = resolvedSenderHandle.toLowerCase();
             const recipientNorm = recipientHandle.toLowerCase();
@@ -7150,7 +7197,9 @@ async function startServer() {
               payload: {
                 ...payload,
                 threadId,
+                senderUid: callerMeta.uid,
                 senderHandle: resolvedSenderHandle,
+                ...(recipientUid ? { recipientUid } : {}),
                 recipientHandle,
               },
               serverTime: new Date().toISOString(),
@@ -7161,7 +7210,10 @@ async function startServer() {
                 ? threadId === 'grp-builders' || meta.threads.has(threadId)
                 : Boolean(
                     meta.uid === callerMeta.uid ||
-                      (meta.handle && (meta.handle === senderNorm || meta.handle === recipientNorm))
+                      (recipientUid && meta.uid === recipientUid) ||
+                      (!recipientUid &&
+                        meta.handle &&
+                        (meta.handle === senderNorm || meta.handle === recipientNorm))
                   );
               if (match) {
                 client.send(eventRaw);
@@ -7170,13 +7222,15 @@ async function startServer() {
             return;
           }
 
-          broadcastToRoom(targetRoom, {
-            type: msg.type,
-            roomId: targetRoom,
-            payload: msg.payload ?? {},
-            serverTime: new Date().toISOString(),
-          });
-          return;
+          if (msg.type === 'live:comment') {
+            broadcastToRoom(targetRoom, {
+              type: msg.type,
+              roomId: targetRoom,
+              payload: msg.payload ?? {},
+              serverTime: new Date().toISOString(),
+            });
+            return;
+          }
         }
 
         if (
@@ -7185,6 +7239,26 @@ async function startServer() {
           msg.type === 'live:start' ||
           msg.type === 'system:notification'
         ) {
+          if (msg.type === 'live:start') {
+            const callerMeta = wsChatMeta.get(ws);
+            if (!callerMeta?.uid) {
+              return;
+            }
+            const existingHostPeer = roomHostPeer.get(targetRoom);
+            const existingHostUid = roomHostUid.get(targetRoom);
+            if (
+              existingHostPeer &&
+              existingHostPeer !== peerId &&
+              peerSockets.get(existingHostPeer)?.readyState === WebSocket.OPEN &&
+              existingHostUid &&
+              existingHostUid !== callerMeta.uid &&
+              !callerMeta.isAdmin
+            ) {
+              return;
+            }
+            roomHostUid.set(targetRoom, callerMeta.uid);
+          }
+
           if (msg.type === 'live:gift' && msg.payload) {
             const room = gameRooms.get(targetRoom);
             const sender = String(msg.payload.user || '@supporter').trim();
@@ -7241,6 +7315,7 @@ async function startServer() {
       for (const [room, hostId] of roomHostPeer.entries()) {
         if (hostId === peerId) {
           roomHostPeer.delete(room);
+          roomHostUid.delete(room);
           broadcastToRoom(room, { type: 'rtc:host-left', roomId: room });
         }
       }

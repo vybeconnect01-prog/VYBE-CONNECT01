@@ -186,7 +186,7 @@ service cloud.firestore {
         (!('usdValue' in data) || (data.usdValue is number && data.usdValue >= 0)) &&
         data.creatorShareKes is number && data.creatorShareKes >= 0 &&
         data.platformShareKes is number && data.platformShareKes >= 0 &&
-        data.contextType in ['video', 'live', 'profile'] &&
+        data.contextType in ['video', 'live', 'profile', 'chat'] &&
         data.contextId is string && data.contextId.size() <= 128 &&
         data.createdAt is timestamp;
     }

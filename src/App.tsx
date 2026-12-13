@@ -2748,7 +2748,7 @@ export default function App() {
               currentUser.email?.toLowerCase() === ADMIN_EMAIL;
             const [collections, recv] = await Promise.all([
               loadUserAccountCollections(currentUser.uid, adminUser),
-              loadReceivedGiftsForUser(resolvedHandle),
+              loadReceivedGiftsForUser(currentUser.uid, resolvedHandle),
             ]);
             if (authSyncSeqRef.current !== syncSeq || auth.currentUser?.uid !== currentUser.uid) {
               return;
