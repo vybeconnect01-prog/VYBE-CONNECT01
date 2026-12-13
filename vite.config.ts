@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {base: '/VybeConnect01/',
+export default defineConfig(() => {
   return {
     plugins: [
       react(),
